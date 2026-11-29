@@ -3460,7 +3460,15 @@ LUT_3D_SIZE {n}
                 vf.drawer = v.drawer;
                 vf.light = v.light;
                 vf.hinted = v.menu || v.help || v.drawer || vf.looks || v.light;
-                if v.poser && self.ik_editor.toggle_poser() {
+                if v.poser
+                    && self
+                        .ik_editor
+                        .toggle_poser(
+                            &self.world,
+                            self.settings.poser.default_to_others,
+                            self.settings.poser.require_consent,
+                        )
+                {
                     // the window in its mode (the compact one by default)
                     let window = self.ik_editor.poser_window(&self.settings.poser);
                     crate::ui::widgets::open_floater(&self.egui_ctx, window, &mut self.ik_editor.open);

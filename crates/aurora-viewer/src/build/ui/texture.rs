@@ -434,15 +434,91 @@ pub(super) fn selected(tool: &BuildTool, world: &World) -> Vec<Sel> {
         .collect()
 }
 
+/// Asset IDs on the selected faces, filtered by the same rule that permits
+/// Aurora to show an asset ID in the interface. This is an inspection entry
+/// point only; opening a preview still goes through the inventory's ordinary
+/// preview and RLVa checks.
+fn inspectable_assets(tool: &BuildTool, world: &World, scene: &crate::scene::Scene, sel: &[Sel]) -> Vec<Uuid> {
+    let visible = crate::world::inventory::asset_ids::AssetIds::per_frame(world);
+    let mut seen = std::collections::HashSet::new();
+    let mut assets = Vec::new();
+    let mut add = |id: Uuid| {
+        if !id.is_nil() && visible.shown(&id) && seen.insert(id) {
+            assets.push(id);
+        }
+    };
+    for face in sel {
+        add(world.objects.get(face.idx).map_or(face.te.texture, |o| o.visual_texture_face(face.face as usize).texture));
+        let legacy = world.objects.get(face.idx).and_then(|object| {
+            tool.ui
+                .legacy_pending
+                .get(&(object.full_id, face.face))
+                .filter(|(material_id, _)| *material_id == face.te.material_id)
+                .and_then(|(_, material)| material.clone())
+                .or_else(|| {
+                    (!face.te.material_id.is_nil())
+                        .then(|| scene.legacy_mats.peek(&face.te.material_id))
+                        .flatten()
+                        .map(|material| (*material).clone())
+                })
+        });
+        if let Some(material) = legacy {
+            add(material.normal_map);
+            add(material.specular_map);
+        }
+        if let Some(material) = BuildTool::gltf_asset(world, face.idx, face.face) {
+            add(material);
+        }
+        if let Some(maps) = pbr_maps_shown(world, scene, face.idx, face.face) {
+            for id in maps {
+                add(id);
+            }
+        }
+    }
+    assets
+}
+
+/// Inspect one or more picked texture faces, whether or not they are
+/// currently selected or editable.
+pub(super) fn inspect_assets_for_faces(
+    tool: &BuildTool,
+    world: &World,
+    scene: &crate::scene::Scene,
+    faces: &[(usize, u8)],
+) -> Vec<Uuid> {
+    let selected: Vec<_> = faces
+        .iter()
+        .filter_map(|(idx, face)| {
+            let te = *world.objects.get(*idx)?.te.as_ref()?.face(*face as usize);
+            Some(Sel { idx: *idx, face: *face, te })
+        })
+        .collect();
+    inspectable_assets(tool, world, scene, &selected)
+}
+
+/// Faces selected for inspection do not need to be modifiable. The asset-ID
+/// visibility rule below is independent of the object's edit permission.
+fn inspection_selection(tool: &BuildTool, world: &World) -> Vec<Sel> {
+    tool.sel_te(world)
+        .into_iter()
+        .filter_map(|(idx, face)| {
+            let te = *world.objects.get(idx)?.te.as_ref()?.face(face as usize);
+            Some(Sel { idx, face, te })
+        })
+        .collect()
+}
+
 pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World, s: &mut BuildSettings, env: &mut Env) {
     if super::legacy::active(ui) {
         legacy_texture::show(ui, p, tool, world, s, env);
         return;
     }
     let sel = selected(tool, world);
+    let inspect_sel = inspection_selection(tool, world);
+    let inspectable = inspectable_assets(tool, world, env.scene, &inspect_sel);
     ui.spacing_mut().item_spacing.y = 3.0;
     ui.horizontal(|ui| {
-        let width = (ui.available_width() - 52.0).max(120.0);
+        let width = (ui.available_width() - 78.0).max(120.0);
         ui.allocate_ui_with_layout(egui::vec2(width, 30.0), egui::Layout::top_down(egui::Align::Min), |ui| {
             // PBR is shown first; `tex_tab` keeps its meaning (0 Blinn-Phong,
             // 1 PBR, 2 Media) for the Legacy style and the demo.
@@ -490,6 +566,15 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
                 copy_allowed(tool, world, &sel),
             ) {
                 tool.ui.face_clipboard = Some(copy_faces(tool, env, world, &sel));
+            }
+            if super::common::icon_button(
+                ui,
+                p,
+                "eye",
+                aurora_i18n::tr!("build-ui-texture-inspect-assets"),
+                !inspectable.is_empty(),
+            ) {
+                tool.ui.requests.push(super::Request::InspectAssets(inspectable.clone()));
             }
         });
     });
@@ -897,7 +982,7 @@ fn pbr(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World, 
     } else {
         None
     };
-    let maps_mixed = pbr_maps_mixed(sel.iter().map(|x| pbr_maps_shown(world, env, x.idx, x.face)));
+    let maps_mixed = pbr_maps_mixed(sel.iter().map(|x| pbr_maps_shown(world, env.scene, x.idx, x.face)));
     tool.ui.material_previews.poll();
     let model = asset.filter(|_| loaded && !asset_mixed).and_then(|asset| {
         tool.ui.material_previews.material_model(
@@ -1133,13 +1218,13 @@ fn face_server_pbr_transforms(world: &World, env: &mut Env, x: &Sel) -> Option<[
 /// base material's, nil for none; `None` while that material is not loaded
 /// (the `texture_map_id` of LLSelectedTEGetmatId::apply,
 /// indra/newview/fspanelface.cpp). A local file comes first, as in `pbr`.
-pub(super) fn pbr_maps_shown(world: &World, env: &Env, idx: usize, face: u8) -> Option<[Uuid; 4]> {
+pub(super) fn pbr_maps_shown(world: &World, scene: &crate::scene::Scene, idx: usize, face: u8) -> Option<[Uuid; 4]> {
     use crate::world::objects::LocalTextureSlot;
     let object = world.objects.get(idx)?;
     let asset = object
         .local_texture(face as usize, LocalTextureSlot::Material)
         .or_else(|| BuildTool::gltf_asset(world, idx, face))?;
-    let base = env.scene.materials.peek(&asset)?;
+    let base = scene.materials.peek(&asset)?;
     let mut shown = [
         base.base_color_texture,
         base.normal_texture,

@@ -79,7 +79,7 @@ impl Session {
                     if BuildTool::gltf_asset(world, s.idx, s.face).is_none() {
                         continue;
                     }
-                    map_shown = super::texture::pbr_maps_shown(world, env, s.idx, s.face).map(|shown| shown[i]);
+                    map_shown = super::texture::pbr_maps_shown(world, env.scene, s.idx, s.face).map(|shown| shown[i]);
                     Original::Map(BuildTool::gltf_override(world, s.idx, s.face).textures[i])
                 }
                 PickTarget::Sculpt => {
@@ -782,10 +782,10 @@ mod tests {
                 world.objects.get_mut(idx).unwrap().extra.render_materials.push((0, assets[n]));
                 env.scene.materials.insert(assets[n], material(maps[n]));
             }
-            let shown = |world: &World, env: &Env| -> Vec<_> { prims.iter().map(|&idx| pbr_maps_shown(world, env, idx, 0)).collect() };
+            let shown = |world: &World, env: &Env| -> Vec<_> { prims.iter().map(|&idx| pbr_maps_shown(world, env.scene, idx, 0)).collect() };
             let tentative = |tool: &mut BuildTool, world: &mut World, env: &mut Env, time: f64| {
                 let first = super::super::texture::selected(tool, world)[0];
-                let current = pbr_maps_shown(world, env, first.idx, first.face).map_or(Uuid::nil(), |maps| maps[0]);
+                let current = pbr_maps_shown(world, env.scene, first.idx, first.face).map_or(Uuid::nil(), |maps| maps[0]);
                 open_from_swatch(tool, PickTarget::PbrMap(0), current);
                 let positions = settle(&ctx, tool, world, env, time);
                 let tentative = tool.ui.picker.tentative();

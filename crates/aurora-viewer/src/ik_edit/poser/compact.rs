@@ -255,6 +255,22 @@ impl Editor {
                 );
             }
             menu::separator(ui, p);
+            menu::section(ui, p, aurora_i18n::text("poser-settings-subjects"));
+            menu::toggle(
+                ui,
+                p,
+                "users",
+                aurora_i18n::text("poser-default-to-others"),
+                &mut self.poser.default_to_others,
+            );
+            menu::toggle(
+                ui,
+                p,
+                "user-off",
+                aurora_i18n::text("poser-require-consent"),
+                &mut self.poser.require_consent,
+            );
+            menu::separator(ui, p);
             menu::section(ui, p, aurora_i18n::text("poser-options-handles"));
             if menu::toggle(
                 ui,

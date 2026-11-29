@@ -2435,7 +2435,8 @@ fn reset_joint_in_mirror_resets_both_sides_and_one_side_otherwise() {
 
 #[test]
 fn an_avatar_who_accepted_can_be_posed_by_a_click_before_any_menu_choice() {
-    let (mut world, editor) = fixture();
+    let (mut world, mut editor) = fixture();
+    editor.poser.require_consent = true;
     let peer = demo::poser::PEER;
     assert!(
         !editor.poseable_others(&world).contains(&peer),

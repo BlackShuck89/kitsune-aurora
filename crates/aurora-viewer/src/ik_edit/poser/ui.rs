@@ -662,6 +662,20 @@ impl Editor {
             });
         });
         bones::caption(ui, p, aurora_i18n::text("poser-settings-window"));
+        widgets::switch_labeled(
+            ui,
+            p,
+            &mut self.poser.default_to_others,
+            aurora_i18n::tr!("poser-default-to-others"),
+        )
+        .on_hover_text(aurora_i18n::tr!("poser-default-to-others-hint"));
+        widgets::switch_labeled(
+            ui,
+            p,
+            &mut self.poser.require_consent,
+            aurora_i18n::tr!("poser-require-consent"),
+        )
+        .on_hover_text(aurora_i18n::tr!("poser-require-consent-hint"));
         widgets::switch_labeled(ui, p, &mut self.poser.stop_on_close, aurora_i18n::tr!("poser-stop-on-close"));
         // only a close that stops the pose loses it
         ui.add_enabled_ui(self.poser.stop_on_close, |ui| {

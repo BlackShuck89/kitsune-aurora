@@ -6062,6 +6062,39 @@ impl App {
         self.click(click_pick::Click::World);
     }
 
+    /// Shift+Alt+left-click inspects the texture assets of the face under the
+    /// pointer. The same async pick as Build Face mode supplies rigged faces;
+    /// ordinary geometry uses its face-edit ray hit.
+    fn inspect_picked_face(&mut self, picked: &click_pick::Picked) -> bool {
+        let ray = picked.ray.unwrap_or_else(|| self.build.cam.ray(self.cursor_pos.0, self.cursor_pos.1));
+        let cpu_target = self
+            .scene
+            .face_edit_ray_hits(
+                &self.world,
+                ray,
+                false,
+                self.settings.build.select_probes,
+                self.settings.build.select_limit(),
+            )
+            .first()
+            .copied();
+        let cpu_point = cpu_target.and_then(|idx| self.scene.edit_hit_point(&self.world, idx, ray));
+        let drawn = self.designate(crate::scene::drawn::Gesture::Build, picked, cpu_point, None);
+        let face = drawn
+            .and_then(|drawn| drawn.face.map(|face| (drawn.idx, face as u8)))
+            .or_else(|| {
+                cpu_target.and_then(|idx| {
+                    self.scene
+                        .edit_touch_surface(&self.world, idx, ray)
+                        .map(|surface| (idx, surface.face as u8))
+                })
+            });
+        let Some(face) = face else { return false };
+        let assets = crate::build::ui::inspect_assets_for_faces(&self.build, &self.world, &self.scene, &[face]);
+        self.on_build_request(crate::build::ui::Request::InspectAssets(assets));
+        true
+    }
+
     /// What `on_left_press` does, run by `click`: again from the start when
     /// the depth under the cursor has come back (app/click_pick.rs).
     fn world_press(&mut self) {
@@ -6127,6 +6160,11 @@ impl App {
         let Some(picked) = self.click_pick() else {
             return;
         };
+        // Kitsune's Shift+Alt+left-click asset inspector. Run after the
+        // existing click combo so its GPU pick does not get stranded.
+        if self.shift && self.alt && self.inspect_picked_face(&picked) {
+            return;
+        }
         // (kept until the depth is in hand: the press is run again then)
         let double = std::mem::take(&mut self.double_press);
         let (ray, depth) = (picked.ray, picked.depth);
@@ -8488,6 +8526,29 @@ impl App {
     fn on_build_request(&mut self, r: crate::build::ui::Request) {
         use crate::build::ui::Request;
         match r {
+            Request::InspectAssets(assets) => {
+                let visible = crate::world::inventory::asset_ids::AssetIds::per_frame(&self.world);
+                let mut opened = Vec::new();
+                let mut seen = std::collections::HashSet::new();
+                for asset in assets.into_iter().filter(|id| visible.shown(id)) {
+                    if let Some(item) = self
+                        .world
+                        .inventory
+                        .items
+                        .values()
+                        .find(|item| item.asset_id == asset && matches!(item.asset_type, 0 | 57))
+                        && seen.insert(item.id)
+                    {
+                        opened.push(item.id);
+                    }
+                }
+                if opened.is_empty() {
+                    self.build.status = aurora_i18n::tr!("build-ui-texture-inspect-assets-not-in-inventory").into();
+                }
+                for item in opened {
+                    self.texture_library.open_preview(&self.egui_ctx, &self.world, item);
+                }
+            }
             Request::ExportLayoutNotecard { name, text } => {
                 let profile = crate::build::layout::Profile::read(&text);
                 let data = aurora_net::inventory::notecard::Notecard::decode(text.as_bytes()).and_then(|note| note.encode(&text));
@@ -17295,7 +17356,11 @@ impl App {
             BarAction::None => {}
             BarAction::IkEdit => self.ik_editor.toggle_ik(&self.egui_ctx),
             BarAction::Poser => {
-                self.ik_editor.open_poser();
+                self.ik_editor.open_poser_for(
+                    &self.world,
+                    self.settings.poser.default_to_others,
+                    self.settings.poser.require_consent,
+                );
                 let window = self.ik_editor.poser_window(&self.settings.poser);
                 ui::widgets::open_floater(&self.egui_ctx, window, &mut self.ik_editor.open);
             }
@@ -17305,7 +17370,14 @@ impl App {
                 let window = self.ik_editor.poser_window(&self.settings.poser);
                 if self.ik_editor.open && self.ik_editor.posing() && ui::widgets::floater_minimized(&self.egui_ctx, window) {
                     ui::widgets::expand_floater(&self.egui_ctx, window);
-                } else if self.ik_editor.toggle_poser() {
+                } else if self
+                    .ik_editor
+                    .toggle_poser(
+                        &self.world,
+                        self.settings.poser.default_to_others,
+                        self.settings.poser.require_consent,
+                    )
+                {
                     ui::widgets::open_floater(&self.egui_ctx, window, &mut self.ik_editor.open);
                 }
             }

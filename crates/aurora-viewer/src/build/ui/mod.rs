@@ -71,6 +71,8 @@ pub struct Env<'a> {
 /// Something the floater asks the app to do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
+    /// Open the visible texture and material assets used by the selected faces.
+    InspectAssets(Vec<Uuid>),
     ExportLayoutNotecard {
         name: String,
         text: String,
@@ -99,6 +101,17 @@ pub enum Request {
         object: Uuid,
         item: Uuid,
     },
+}
+
+/// Texture and material IDs visible on picked faces. The Build › Texture
+/// action and Shift+Alt click shortcut share this rule.
+pub(crate) fn inspect_assets_for_faces(
+    tool: &BuildTool,
+    world: &World,
+    scene: &Scene,
+    faces: &[(usize, u8)],
+) -> Vec<Uuid> {
+    texture::inspect_assets_for_faces(tool, world, scene, faces)
 }
 
 /// Where a texture chosen in the picker goes.

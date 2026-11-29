@@ -56,6 +56,11 @@ pub(crate) fn standing_pose(world: &World, subject: Uuid, lowered: f32) -> Optio
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    /// Start on the nearest eligible nearby resident; fall back to the local
+    /// avatar when no other subject is available.
+    pub default_to_others: bool,
+    /// Require the resident's current bridge consent before a local pose.
+    pub require_consent: bool,
     pub stop_on_close: bool,
     pub markers: bool,
     /// The joint markers show only while the pointer is over the avatar
@@ -89,6 +94,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            default_to_others: true,
+            require_consent: false,
             stop_on_close: true,
             markers: true,
             markers_hover: false,
@@ -573,14 +580,26 @@ impl Editor {
             ..Default::default()
         };
     }
+    /// Open on the nearest eligible nearby resident, when preferred. Poses
+    /// stay local; consent is required only when the setting asks for it.
+    pub fn open_poser_for(&mut self, world: &World, default_to_others: bool, require_consent: bool) {
+        let already_active = self.poser.active;
+        self.open_poser();
+        if already_active {
+            return;
+        }
+        self.poser.require_consent = require_consent;
+        let subject = if default_to_others { subjects::default_subject(world, require_consent) } else { world.agent_id };
+        self.pick_subject(world, subject);
+    }
     /// The photo viewfinder's Poser button: closes the window as its own
     /// close button does when it shows, else opens it. True when opened.
-    pub fn toggle_poser(&mut self) -> bool {
+    pub fn toggle_poser(&mut self, world: &World, default_to_others: bool, require_consent: bool) -> bool {
         if self.open && self.poser.active {
             self.ask_close();
             false
         } else {
-            self.open_poser();
+            self.open_poser_for(world, default_to_others, require_consent);
             true
         }
     }

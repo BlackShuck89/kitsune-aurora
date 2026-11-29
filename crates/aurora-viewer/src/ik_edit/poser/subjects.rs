@@ -23,6 +23,14 @@ pub(super) fn eligibility_reason(world: &World, id: Uuid) -> Option<&'static str
 /// `eligibility_reason` with your position already known (`own_position`):
 /// the cheap tests first, the object's own transform last.
 pub(super) fn eligibility_reason_from(world: &World, id: Uuid, own_at: Option<Vec3>) -> Option<&'static str> {
+    eligibility_reason_with_consent(world, id, own_at, true)
+}
+fn eligibility_reason_with_consent(
+    world: &World,
+    id: Uuid,
+    own_at: Option<Vec3>,
+    require_consent: bool,
+) -> Option<&'static str> {
     if id == world.agent_id {
         return id.is_nil().then_some("not-owned");
     }
@@ -33,7 +41,16 @@ pub(super) fn eligibility_reason_from(world: &World, id: Uuid, own_at: Option<Ve
         return Some("not-owned");
     };
     if object.is_avatar() {
-        return (!world.poser_consent.can_pose(world, id)).then_some("no-consent");
+        if require_consent && !world.poser_consent.can_pose(world, id) {
+            return Some("no-consent");
+        }
+        if !poser_consent::present(world, id) {
+            return Some("other-region");
+        }
+        if !distance_from(world, index, own_at).is_some_and(|d| d <= 50.0) {
+            return Some("too-far");
+        }
+        return None;
     }
     if !animesh_root(world, index, object) {
         return Some("not-root");
@@ -85,6 +102,25 @@ pub(super) fn has_frame(world: &World, id: Uuid) -> bool {
 }
 pub(super) fn allowed(world: &World, id: Uuid) -> bool {
     eligibility_reason(world, id).is_none()
+}
+fn allowed_with_consent(world: &World, id: Uuid, require_consent: bool) -> bool {
+    eligibility_reason_with_consent(world, id, own_position(world), require_consent).is_none()
+}
+/// The default resident to pose: nearest eligible resident, otherwise you.
+pub(super) fn default_subject(world: &World, require_consent: bool) -> Uuid {
+    let own_at = own_position(world);
+    world
+        .objects
+        .avatars()
+        .filter_map(|(index, object)| {
+            let id = object.full_id;
+            (id != world.agent_id
+                && eligibility_reason_with_consent(world, id, own_at, require_consent).is_none()
+                && has_frame(world, id))
+                .then(|| (id, distance_from(world, index, own_at).unwrap_or(f32::MAX)))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or(world.agent_id, |(id, _)| id)
 }
 /// A subject's name: "You", a resident's name, or an animesh's worn item
 /// name, else its object name from ObjectProperties (`names`), else
@@ -145,8 +181,11 @@ impl Editor {
         if !self.poser.active {
             return Default::default();
         }
-        self.poser.sessions.retain(|id, _| allowed(world, *id));
-        if !allowed(world, self.poser.subject) {
+        let require_consent = self.poser.require_consent;
+        self.poser
+            .sessions
+            .retain(|id, _| allowed_with_consent(world, *id, require_consent));
+        if !allowed_with_consent(world, self.poser.subject, require_consent) {
             self.poser.subject = world.agent_id;
             self.selected = None;
             // a click beside on them must not leave you with none
@@ -172,8 +211,8 @@ impl Editor {
             .map(|(id, s)| (*id, s.pose.clone()))
             .collect()
     }
-    /// Who else a click can pose: those already posed, and the nearby
-    /// avatars who accepted, before they are chosen once in the menu.
+    /// Who else a click can pose: subjects allowed by the current consent
+    /// setting, including those already posed, before they are chosen once.
     pub(super) fn poseable_others(&self, world: &World) -> Vec<Uuid> {
         let mut ids: Vec<Uuid> = self.poser.sessions.keys().copied().collect();
         ids.extend(
@@ -181,7 +220,7 @@ impl Editor {
                 .objects
                 .avatars()
                 .map(|(_, o)| o.full_id)
-                .filter(|id| *id != world.agent_id && allowed(world, *id)),
+                .filter(|id| *id != world.agent_id && allowed_with_consent(world, *id, self.poser.require_consent)),
         );
         ids.sort_unstable();
         ids.dedup();
@@ -190,7 +229,7 @@ impl Editor {
     }
     pub(super) fn pick_subject(&mut self, world: &World, id: Uuid) {
         // without a frame the poser window shows nothing (`show_poser`)
-        if !allowed(world, id) || !has_frame(world, id) {
+        if !allowed_with_consent(world, id, self.poser.require_consent) || !has_frame(world, id) {
             return;
         }
         // a Ctrl + click in the world names it as the menu does
@@ -339,7 +378,11 @@ impl Editor {
             .and_then(|i| world.objects.get(i))
             .is_some_and(|o| o.is_avatar())
         {
-            aurora_i18n::tr!("poser-kind-consent").to_string()
+            if self.poser.require_consent || world.poser_consent.can_pose(world, self.poser.subject) {
+                aurora_i18n::tr!("poser-kind-consent").to_string()
+            } else {
+                aurora_i18n::tr!("poser-kind-local").to_string()
+            }
         } else {
             aurora_i18n::tr!("poser-kind-animesh").to_string()
         };
@@ -470,7 +513,15 @@ impl Editor {
             }
         }
         ui.add_space(4.0);
-        menu::section(ui, p, aurora_i18n::text("poser-nearby-section"));
+        menu::section(
+            ui,
+            p,
+            aurora_i18n::text(if self.poser.require_consent {
+                "poser-nearby-section"
+            } else {
+                "poser-nearby-section-local"
+            }),
+        );
         let mut peers: Vec<(Uuid, f32)> = world
             .objects
             .avatars()
@@ -541,8 +592,11 @@ impl Editor {
                 &name,
                 &detail,
                 current,
-                Some(consent),
+                self.poser.require_consent.then_some(consent),
             );
+            if !self.poser.require_consent && row {
+                pick = Some(peer);
+            }
             match status {
                 Status::Ask if button => self.poser.requests.push(Request::Ask(peer)),
                 Status::Pending if button => self.poser.requests.push(Request::Cancel(peer)),
@@ -563,10 +617,11 @@ impl Editor {
                 QueryState::Detached => Some(("unlink", "poser-bridge-needed")),
                 QueryState::Off => Some(("unlink", "poser-bridge-disabled")),
             };
-            if let Some((icon, key)) = hint {
+            if self.poser.require_consent && let Some((icon, key)) = hint {
                 menu::info(ui, p, icon, aurora_i18n::text(key));
             }
-            if matches!(self.poser.bridge, QueryState::Silent | QueryState::Failed)
+            if self.poser.require_consent
+                && matches!(self.poser.bridge, QueryState::Silent | QueryState::Failed)
                 && menu::item(ui, p, "refresh", aurora_i18n::text("bridge-repair"))
             {
                 self.poser.requests.push(Request::RepairBridge);
