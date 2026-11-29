@@ -108,7 +108,7 @@ pub enum Request {
 pub(crate) fn inspect_assets_for_faces(
     tool: &BuildTool,
     world: &World,
-    scene: &Scene,
+    scene: &crate::scene::Scene,
     faces: &[(usize, u8)],
 ) -> Vec<Uuid> {
     texture::inspect_assets_for_faces(tool, world, scene, faces)
